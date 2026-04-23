@@ -1,29 +1,70 @@
-# Python
+# ─── Python ─────────────────────────────────────────────────────────────────
 __pycache__/
 *.py[cod]
+*$py.class
 *.egg-info/
+*.egg
 .venv/
+venv/
+env/
 .pytest_cache/
 .mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+*.cover
 
-# Node / Vite
+# ─── Node / Vite / TypeScript ──────────────────────────────────────────────
 node_modules/
 frontend/dist/
 frontend/.vite/
 frontend/tsconfig.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.npm/
+.yarn/
 
-# Runtime data (SQLite volume mount location)
+# ─── Runtime data (SQLite volume mount location) ───────────────────────────
 /backend/data/
 /data/
 *.db
-*.sqlite*
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite3-journal
 
-# Editor / OS
+# ─── Build artifacts ───────────────────────────────────────────────────────
+build/
+dist/
+
+# ─── Editor / OS ───────────────────────────────────────────────────────────
 .vscode/
 .idea/
+*.sublime-*
 .DS_Store
+._*
+Thumbs.db
 *.swp
+*.swo
+*~
 
-# Env
+# ─── Env / secrets ─────────────────────────────────────────────────────────
 .env
-.env.local
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+secrets/
+
+# ─── Misc ──────────────────────────────────────────────────────────────────
+*.log
+*.bak
+*.tmp
+*.orig
