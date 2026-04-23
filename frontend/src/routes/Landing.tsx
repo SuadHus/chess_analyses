@@ -36,24 +36,25 @@ export default function Landing() {
     ply: number;
     active: boolean;
   } | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     setError(null);
+    const payload =
+      tab === "url"
+        ? { url: url.trim(), depth }
+        : { pgn: pgn.trim(), depth };
+    if (tab === "url" && !payload.url) {
+      setError("Enter a chess.com game URL.");
+      return;
+    }
+    if (tab === "pgn" && !payload.pgn) {
+      setError("Paste a PGN.");
+      return;
+    }
+    setSubmitting(true);
     try {
-      const payload =
-        tab === "url"
-          ? { url: url.trim(), depth }
-          : { pgn: pgn.trim(), depth };
-      if (tab === "url" && !payload.url) {
-        setError("Enter a chess.com game URL.");
-        return;
-      }
-      if (tab === "pgn" && !payload.pgn) {
-        setError("Paste a PGN.");
-        return;
-      }
-
       const resp = await analyze(payload);
       if (resp.cached && resp.game_id) {
         nav(`/game/${resp.game_id}`);
@@ -61,10 +62,12 @@ export default function Landing() {
       }
       if (!resp.job_id) {
         setError("No job started.");
+        setSubmitting(false);
         return;
       }
 
       setProgress({ total: 0, ply: 0, active: true });
+      setSubmitting(false);
       const unsub = subscribeToJob(resp.job_id, (name, data) => {
         if (name === "start") {
           setProgress({ total: data.total, ply: 0, active: true });
@@ -83,8 +86,11 @@ export default function Landing() {
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "failed";
       setError(msg);
+      setSubmitting(false);
     }
   }
+
+  const busy = submitting || !!progress;
 
   return (
     <div className="max-w-5xl mx-auto px-6 py-10 sm:py-16">
@@ -117,7 +123,7 @@ export default function Landing() {
             onChange={(e) => setUrl(e.target.value)}
             placeholder="https://www.chess.com/game/live/123456789"
             className="w-full bg-ink-950 border border-ink-700 focus:border-accent-500 focus:ring-0 rounded-lg px-4 py-3 outline-none placeholder:text-ink-500 font-mono text-sm"
-            disabled={!!progress}
+            disabled={busy}
           />
         ) : (
           <textarea
@@ -126,7 +132,7 @@ export default function Landing() {
             placeholder={`[Event "..."]\n[White "..."]\n[Black "..."]\n...\n\n1. e4 e5 2. Nf3 Nc6 ...`}
             rows={8}
             className="w-full bg-ink-950 border border-ink-700 focus:border-accent-500 rounded-lg px-4 py-3 outline-none placeholder:text-ink-500 font-mono text-xs"
-            disabled={!!progress}
+            disabled={busy}
           />
         )}
 
@@ -146,7 +152,7 @@ export default function Landing() {
                     ? "border-accent-500 bg-accent-500/10"
                     : "border-ink-700 hover:border-ink-500 bg-ink-900",
                 )}
-                disabled={!!progress}
+                disabled={busy}
               >
                 <div className="flex items-baseline justify-between">
                   <span className="font-medium">{depthDescriptions[d].label}</span>
@@ -161,15 +167,20 @@ export default function Landing() {
         <div className="mt-6 flex items-center gap-3">
           <button
             type="submit"
-            disabled={!!progress}
-            className="px-5 py-2.5 bg-accent-500 hover:bg-accent-600 disabled:opacity-50 disabled:cursor-not-allowed text-ink-950 font-medium rounded-lg transition"
+            disabled={busy}
+            className="px-5 py-2.5 bg-accent-500 hover:bg-accent-600 disabled:opacity-50 disabled:cursor-not-allowed text-ink-950 font-medium rounded-lg transition inline-flex items-center gap-2"
           >
-            {progress ? "Analyzing…" : "Analyze game"}
+            {busy && <Spinner />}
+            {submitting ? "Submitting…" : progress ? "Analyzing…" : "Analyze game"}
           </button>
-          {error && (
-            <span className="text-sm text-red-400">{error}</span>
-          )}
         </div>
+
+        {error && (
+          <div className="mt-4 p-3 rounded-lg border border-red-500/40 bg-red-500/10 text-red-200 text-sm">
+            <div className="font-medium text-red-300 mb-0.5">Analysis failed</div>
+            <div className="text-red-200/90 break-words">{error}</div>
+          </div>
+        )}
 
         {progress && (
           <div className="mt-5">
@@ -224,6 +235,25 @@ export default function Landing() {
         )}
       </section>
     </div>
+  );
+}
+
+function Spinner() {
+  return (
+    <svg
+      className="animate-spin h-4 w-4 text-ink-950"
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="10" stroke="currentColor" strokeOpacity="0.25" strokeWidth="4" />
+      <path
+        d="M4 12a8 8 0 018-8"
+        stroke="currentColor"
+        strokeWidth="4"
+        strokeLinecap="round"
+      />
+    </svg>
   );
 }
 

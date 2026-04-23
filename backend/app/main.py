@@ -32,7 +32,8 @@ def _build_app() -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        log.info("starting up; data_dir=%s", settings.data_dir)
+        log.info("chess-analyses starting: build=tcn-decoder data_dir=%s stockfish=%s",
+                 settings.data_dir, settings.stockfish_path)
         try:
             await engine_pool.start()
         except Exception:  # noqa: BLE001

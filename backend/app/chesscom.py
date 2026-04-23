@@ -14,12 +14,15 @@ compose a standard PGN string.
 """
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
 from typing import Literal, Optional
 
 import chess
 import httpx
+
+log = logging.getLogger(__name__)
 
 GameType = Literal["live", "daily"]
 
@@ -78,9 +81,11 @@ async def fetch_pgn(url: str, client: Optional[httpx.AsyncClient] = None) -> str
         )
     try:
         last_err: Optional[Exception] = None
-        for _ in range(3):
+        for attempt in range(3):
             try:
+                log.info("GET %s (attempt %d)", ref.callback_url, attempt + 1)
                 resp = await client.get(ref.callback_url)
+                log.info("chess.com responded: %d (%d bytes)", resp.status_code, len(resp.content))
                 if resp.status_code == 404:
                     raise ChessComError("game not found on chess.com")
                 resp.raise_for_status()
@@ -89,14 +94,23 @@ async def fetch_pgn(url: str, client: Optional[httpx.AsyncClient] = None) -> str
                 # Prefer ready PGN when provided.
                 pgn = game.get("pgn") or data.get("pgn")
                 if pgn:
+                    log.info("using ready PGN from response")
                     return pgn
                 pgn = reconstruct_pgn_from_callback(game)
                 if pgn:
+                    log.info("reconstructed PGN via TCN decoder")
                     return pgn
+                # Surface what fields were present to help diagnose future shapes.
+                log.warning(
+                    "chesscom response missing playable moves; top keys=%s game keys=%s",
+                    list(data.keys()),
+                    list(game.keys()),
+                )
                 raise ChessComError("chess.com response missing playable moves")
             except ChessComError:
                 raise
             except Exception as e:  # noqa: BLE001
+                log.warning("chesscom fetch attempt %d failed: %r", attempt + 1, e)
                 last_err = e
         raise ChessComError(f"chess.com fetch failed: {last_err}")
     finally:

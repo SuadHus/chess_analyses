@@ -56,10 +56,16 @@ def create_router(
             pgn_text = req.pgn
         else:
             source_url = req.url
+            log.info("fetching chess.com game: %s", req.url)
             try:
                 pgn_text = await chesscom_mod.fetch_pgn(req.url or "")
+                log.info("fetched PGN ok: %d bytes", len(pgn_text))
             except chesscom_mod.ChessComError as e:
-                raise HTTPException(502, str(e)) from e
+                log.warning("chesscom fetch failed for %s: %s", req.url, e)
+                raise HTTPException(502, f"chess.com fetch failed: {e}") from e
+            except Exception as e:  # noqa: BLE001
+                log.exception("unexpected error fetching chess.com game")
+                raise HTTPException(502, f"fetch error: {e}") from e
 
         try:
             parsed = parse_pgn(pgn_text)
