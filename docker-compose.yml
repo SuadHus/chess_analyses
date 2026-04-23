@@ -3,8 +3,12 @@ services:
     build: .
     image: chess-analyses:latest
     container_name: chess-analyses
-    ports:
-      - "8000:8000"
+    # Host network bypasses the default docker bridge. Required on systems
+    # where nftables/iptables/VPN rules block forwarding from the bridge to
+    # the outside world (symptom: TCP SYNs to cloudflare-hosted sites time
+    # out from inside the container while working fine on the host).
+    # Side effect: port 8000 binds directly on the host; no `ports:` mapping.
+    network_mode: host
     volumes:
       - chess_data:/data
     environment:

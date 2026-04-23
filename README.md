@@ -27,6 +27,21 @@ Data persists in the `chess_data` volume:
 docker volume inspect chess_analyses_chess_data
 ```
 
+### Networking note
+
+The shipped `docker-compose.yml` uses `network_mode: host` by default.
+
+Reason: on some Linux setups (VPN active, strict nftables/iptables, or
+Docker bridge forwarding disabled) TCP egress from the default docker
+bridge to external hosts is silently dropped. chess.com fetches time
+out. Host network mode sidesteps the docker bridge entirely — the app
+listens on port 8000 on the host directly.
+
+If you need isolated container networking, drop `network_mode: host` and
+restore the `ports: ["8000:8000"]` mapping. If chess.com fetches then
+time out, hit `GET /api/debug/network` from inside the container to see
+whether DNS or TCP egress is the failure.
+
 ## Configuration
 
 All settings are env vars; defaults shown.
