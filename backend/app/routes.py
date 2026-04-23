@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import socket
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Request
@@ -43,6 +44,52 @@ def create_router(
     async def health() -> dict:
         ok = await engine_pool.healthy()
         return {"status": "ok", "engine": "ok" if ok else "down"}
+
+    @router.get("/debug/network")
+    async def debug_network() -> dict:
+        """Probe DNS and TCP connect to chess.com from inside the container.
+
+        Returns the IP list from getaddrinfo and per-address TCP connect results
+        so we can tell whether DNS, routing, or firewall is the culprit.
+        """
+        host = "www.chess.com"
+        port = 443
+        out: dict = {"host": host, "port": port, "dns": [], "connects": []}
+        # DNS
+        try:
+            infos = await asyncio.to_thread(
+                socket.getaddrinfo, host, port, socket.AF_UNSPEC, socket.SOCK_STREAM
+            )
+            seen = set()
+            for family, _, _, _, sockaddr in infos:
+                ip = sockaddr[0]
+                if ip in seen:
+                    continue
+                seen.add(ip)
+                out["dns"].append({
+                    "family": "v4" if family == socket.AF_INET else "v6",
+                    "ip": ip,
+                })
+        except Exception as e:  # noqa: BLE001
+            out["dns_error"] = repr(e)
+            return out
+        # TCP connect per-IP
+        for entry in out["dns"]:
+            ip = entry["ip"]
+            fam = socket.AF_INET if entry["family"] == "v4" else socket.AF_INET6
+            res = {"ip": ip, "family": entry["family"]}
+            sock = socket.socket(fam, socket.SOCK_STREAM)
+            sock.settimeout(5.0)
+            try:
+                await asyncio.to_thread(sock.connect, (ip, port))
+                res["ok"] = True
+            except Exception as e:  # noqa: BLE001
+                res["ok"] = False
+                res["error"] = repr(e)
+            finally:
+                sock.close()
+            out["connects"].append(res)
+        return out
 
     @router.post("/analyze", response_model=AnalyzeResponse)
     async def analyze(req: AnalyzeRequest) -> AnalyzeResponse:
