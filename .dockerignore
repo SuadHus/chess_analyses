@@ -1,0 +1,16 @@
+**/node_modules
+**/.venv
+**/__pycache__
+**/*.pyc
+**/*.pyo
+**/.pytest_cache
+**/.mypy_cache
+frontend/dist
+backend/data
+backend/tests
+.git
+.gitignore
+docs
+README.md
+*.log
+.DS_Store

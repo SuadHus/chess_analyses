@@ -1,0 +1,22 @@
+services:
+  chess:
+    build: .
+    image: chess-analyses:latest
+    container_name: chess-analyses
+    ports:
+      - "8000:8000"
+    volumes:
+      - chess_data:/data
+    environment:
+      ENGINE_POOL_SIZE: "2"
+      ENGINE_THREADS: "2"
+      ENGINE_HASH_MB: "128"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/api/health').status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  chess_data:
