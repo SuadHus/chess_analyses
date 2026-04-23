@@ -35,7 +35,26 @@ USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) chess-analyses/0.1"
 )
-TIMEOUT = httpx.Timeout(10.0)
+# Short connect timeout so failed SYNs don't stall the request; longer overall
+# budget for the actual read.
+TIMEOUT = httpx.Timeout(15.0, connect=5.0)
+
+
+def _build_client() -> httpx.AsyncClient:
+    """Async HTTP client forced to IPv4.
+
+    Many Docker setups have no IPv6 egress. If chess.com's AAAA record resolves
+    first, httpx' happy-eyeballs will try IPv6, sit on a ConnectTimeout, and
+    only then fall back. Binding the socket to 0.0.0.0 makes IPv6 addresses
+    unreachable so they're skipped outright.
+    """
+    transport = httpx.AsyncHTTPTransport(local_address="0.0.0.0", retries=0)
+    return httpx.AsyncClient(
+        timeout=TIMEOUT,
+        headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+        transport=transport,
+        follow_redirects=True,
+    )
 
 # TCN encoding: 64 chars for squares 0..63 + 12 chars for promotion codes 64..75.
 _TCN_ALPHABET = (
@@ -75,10 +94,7 @@ async def fetch_pgn(url: str, client: Optional[httpx.AsyncClient] = None) -> str
     ref = parse_game_url(url)
     owns_client = client is None
     if client is None:
-        client = httpx.AsyncClient(
-            timeout=TIMEOUT,
-            headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
-        )
+        client = _build_client()
     try:
         last_err: Optional[Exception] = None
         for attempt in range(3):
