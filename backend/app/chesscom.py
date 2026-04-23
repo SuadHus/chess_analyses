@@ -6,9 +6,11 @@ Supported URL shapes:
   https://www.chess.com/game/daily/123456789
   https://www.chess.com/daily/game/123456789
 
-chess.com exposes a public endpoint that returns JSON containing the PGN for a
-single game: https://www.chess.com/callback/live/game/{id}. If that fails we fall
-back to monthly archive scanning via the official public API.
+chess.com's web client uses an internal callback endpoint that returns a JSON
+payload containing either a ready-made `pgn` string (sometimes) or a
+TCN-encoded `moveList` string alongside `pgnHeaders`. We decode the TCN move
+list into UCI moves, replay them on a python-chess board to get SAN, then
+compose a standard PGN string.
 """
 from __future__ import annotations
 
@@ -16,6 +18,7 @@ import re
 from dataclasses import dataclass
 from typing import Literal, Optional
 
+import chess
 import httpx
 
 GameType = Literal["live", "daily"]
@@ -25,8 +28,19 @@ _URL_PATTERNS = [
     re.compile(r"chess\.com/(live|daily)/game/(\d+)", re.IGNORECASE),
 ]
 
-USER_AGENT = "chess-analyses/0.1 (+https://github.com/)"
+USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) chess-analyses/0.1"
+)
 TIMEOUT = httpx.Timeout(10.0)
+
+# TCN encoding: 64 chars for squares 0..63 + 12 chars for promotion codes 64..75.
+_TCN_ALPHABET = (
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!?"
+    "{~}(^)[_]@#$"
+)
+# Promotion piece order used by chess.com TCN (4 pieces × 3 file deltas = 12 slots).
+_TCN_PROMO_PIECES = "qnrb"
 
 
 class ChessComError(Exception):
@@ -40,15 +54,10 @@ class ChessComGameRef:
 
     @property
     def callback_url(self) -> str:
-        # Public callback endpoint used by chess.com web client.
         return f"https://www.chess.com/callback/{self.game_type}/game/{self.game_id}"
 
 
 def parse_game_url(url: str) -> ChessComGameRef:
-    """Parse a chess.com URL into a (game_type, game_id) pair.
-
-    Raises ChessComError if the URL is not a recognized chess.com game link.
-    """
     if not url or "chess.com" not in url.lower():
         raise ChessComError("not a chess.com URL")
     for pat in _URL_PATTERNS:
@@ -59,10 +68,7 @@ def parse_game_url(url: str) -> ChessComGameRef:
 
 
 async def fetch_pgn(url: str, client: Optional[httpx.AsyncClient] = None) -> str:
-    """Fetch the PGN for a chess.com game URL.
-
-    Retries twice on transient failures.
-    """
+    """Fetch + decode PGN for a chess.com game URL."""
     ref = parse_game_url(url)
     owns_client = client is None
     if client is None:
@@ -72,20 +78,22 @@ async def fetch_pgn(url: str, client: Optional[httpx.AsyncClient] = None) -> str
         )
     try:
         last_err: Optional[Exception] = None
-        for attempt in range(3):
+        for _ in range(3):
             try:
                 resp = await client.get(ref.callback_url)
                 if resp.status_code == 404:
                     raise ChessComError("game not found on chess.com")
                 resp.raise_for_status()
                 data = resp.json()
-                pgn = (
-                    data.get("game", {}).get("pgnHeaders") and data.get("game", {}).get("moveList")
-                ) and _reconstruct_pgn(data["game"])
-                pgn = pgn or data.get("game", {}).get("pgn") or data.get("pgn")
-                if not pgn:
-                    raise ChessComError("chess.com response missing PGN")
-                return pgn
+                game = data.get("game") or {}
+                # Prefer ready PGN when provided.
+                pgn = game.get("pgn") or data.get("pgn")
+                if pgn:
+                    return pgn
+                pgn = reconstruct_pgn_from_callback(game)
+                if pgn:
+                    return pgn
+                raise ChessComError("chess.com response missing playable moves")
             except ChessComError:
                 raise
             except Exception as e:  # noqa: BLE001
@@ -96,22 +104,82 @@ async def fetch_pgn(url: str, client: Optional[httpx.AsyncClient] = None) -> str
             await client.aclose()
 
 
-def _reconstruct_pgn(game: dict) -> Optional[str]:
-    """Build a PGN string from the chess.com callback JSON.
+# --- TCN decoding -----------------------------------------------------------
 
-    The callback payload sometimes includes a `pgn` field directly; when it
-    doesn't, it provides `pgnHeaders` and a `moveList` we can stitch together.
-    This function handles the stitching case. Returns None if the payload lacks
-    the needed fields.
+
+def tcn_to_uci_moves(movelist: str) -> list[str]:
+    """Decode a chess.com TCN-encoded move list to a list of UCI strings.
+
+    Each move is two characters in the TCN alphabet. Characters with index 0-63
+    map directly to board squares (0 = a1, 63 = h8). Characters 64-75 encode a
+    promotion: piece = (code - 64) // 3 into [q, n, r, b], file delta =
+    (code - 64) % 3 - 1 in {-1, 0, +1}, rank direction depends on from-square.
     """
-    headers = game.get("pgnHeaders")
-    move_list = game.get("moveList")
-    if not headers or not move_list:
+    if len(movelist) % 2 != 0:
+        raise ValueError("odd-length TCN string")
+    out: list[str] = []
+    for i in range(0, len(movelist), 2):
+        fc, tc = movelist[i], movelist[i + 1]
+        try:
+            f = _TCN_ALPHABET.index(fc)
+            t = _TCN_ALPHABET.index(tc)
+        except ValueError as exc:
+            raise ValueError(f"invalid TCN char at position {i}") from exc
+        promo = ""
+        if t > 63:
+            code = t - 64
+            promo = _TCN_PROMO_PIECES[code // 3]
+            file_delta = (code % 3) - 1
+            # f < 16 indicates black-side promotion (pawn on rank 2 → rank 1).
+            # Otherwise white promotion (pawn on rank 7 → rank 8).
+            t = f + (-8 if f < 16 else 8) + file_delta
+        out.append(chess.square_name(f) + chess.square_name(t) + promo)
+    return out
+
+
+def reconstruct_pgn_from_callback(game: dict) -> Optional[str]:
+    """Given a chess.com callback `game` dict, build a standard PGN string.
+
+    Returns None if move data is missing or undecodable.
+    """
+    movelist = game.get("moveList")
+    headers = dict(game.get("pgnHeaders") or {})
+    if not movelist or not isinstance(movelist, str):
         return None
+    try:
+        ucis = tcn_to_uci_moves(movelist)
+    except ValueError:
+        return None
+
+    # If the game didn't start from a non-standard position, drop chess.com's
+    # default SetUp=1 + starting-position FEN headers so parsers don't balk.
+    start_fen = chess.STARTING_FEN
+    if headers.get("FEN") == start_fen or headers.get("SetUp") == "0":
+        headers.pop("FEN", None)
+        headers.pop("SetUp", None)
+
+    board = (
+        chess.Board(headers["FEN"])
+        if headers.get("FEN")
+        else chess.Board()
+    )
+    sans: list[str] = []
+    for uci in ucis:
+        try:
+            move = chess.Move.from_uci(uci)
+        except ValueError:
+            return None
+        if move not in board.legal_moves:
+            return None
+        sans.append(board.san(move))
+        board.push(move)
+
+    # Build PGN text.
     header_lines = [f'[{k} "{v}"]' for k, v in headers.items()]
-    # moveList is an encoded stream chess.com uses internally; the callback
-    # usually also ships the rendered PGN alongside, so we only reach this
-    # branch if that's missing. When it is missing, we prefer to surface an
-    # error rather than guess at the encoding — return None and let the caller
-    # raise.
-    return "\n".join(header_lines) + "\n\n" + " ".join(move_list) if isinstance(move_list, list) else None
+    body_tokens: list[str] = []
+    for idx, san in enumerate(sans):
+        if idx % 2 == 0:
+            body_tokens.append(f"{idx // 2 + 1}.")
+        body_tokens.append(san)
+    body_tokens.append(headers.get("Result", "*"))
+    return "\n".join(header_lines) + "\n\n" + " ".join(body_tokens) + "\n"
